@@ -1,0 +1,86 @@
+name: Build Inbox Sweep
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path app/version.py -Pattern 'VERSION = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      # Public builds embed the publisher's Google "Desktop app" OAuth client, so users
+      # only click "Sign in". Add it once as a repository secret named GOOGLE_CLIENT_JSON.
+      - name: Embed Google OAuth client (if configured)
+        shell: pwsh
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.GOOGLE_CLIENT_JSON }}
+        run: |
+          if ($env:GOOGLE_CLIENT_JSON) {
+            Set-Content -Path app/client_secret.json -Value $env:GOOGLE_CLIENT_JSON -Encoding utf8NoBOM
+            "EXTRA=--add-data app/client_secret.json;." >> $env:GITHUB_ENV
+            Write-Host "Google client embedded"
+          } else {
+            "EXTRA=" >> $env:GITHUB_ENV
+            Write-Host "No GOOGLE_CLIENT_JSON secret: users will be asked for credentials.json"
+          }
+
+      - name: Build exe
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ($env:EXTRA) { $extra = $env:EXTRA -split ' ', 2 }
+          pyinstaller --noconfirm --onefile --windowed --name InboxSweep `
+            --icon assets/icon.ico --add-data "assets;assets" `
+            --collect-data qtawesome --hidden-import keyring.backends.Windows `
+            --paths app @extra app/main.py
+
+      - name: Self-test the built exe
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/InboxSweep.exe -ArgumentList "--selftest" -Wait -PassThru
+          $r = Get-Content "$env:APPDATA/GmailCleaner/selftest.txt" -Raw
+          Write-Host $r
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" installer.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InboxSweep-${{ steps.ver.outputs.version }}
+          path: |
+            dist/InboxSweep.exe
+            dist/InboxSweep-Setup-*.exe
+
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/InboxSweep-Setup-*.exe
+            dist/InboxSweep.exe
+          generate_release_notes: true
