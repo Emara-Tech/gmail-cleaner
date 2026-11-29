@@ -2,14 +2,20 @@
 import sys
 from pathlib import Path
 
+# One accent (blue) + slate neutrals. Other colours only where they mean something.
 ACCENT = "#2563EB"
 ACCENT_DARK = "#1D4ED8"
-DANGER = "#DC2626"
+ACCENT_SOFT = "#EFF4FF"
+DANGER = "#DC2626"      # unread, destructive actions
+DANGER_SOFT = "#FEF2F2"
+WARN = "#D97706"        # clutter (promotions/social)
+WARN_SOFT = "#FFF7ED"
 SUCCESS = "#16A34A"
 SIDEBAR = "#0F172A"
-BG = "#F1F5F9"
+BG = "#F4F6FA"
 CARD = "#FFFFFF"
-BORDER = "#E2E8F0"
+BORDER = "#E5E9F0"
+TRACK = "#EDF1F7"
 TEXT = "#0F172A"
 MUTED = "#64748B"
 
@@ -31,13 +37,13 @@ QDialog {{ background: {BG}; }}
 /* header */
 #header {{ background: {CARD}; border-bottom: 1px solid {BORDER}; }}
 #header QLabel#pageTitle {{ font-size: 15pt; font-weight: 700; }}
-#chip {{ background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 14px; padding: 4px 12px;
+#chip {{ background: {ACCENT_SOFT}; border: 1px solid #C7D7FE; border-radius: 14px; padding: 4px 12px;
          color: {ACCENT_DARK}; font-weight: 600; }}
 #chipOff {{ background: #F8FAFC; border: 1px solid {BORDER}; border-radius: 14px; padding: 4px 12px;
             color: {MUTED}; }}
 
 /* cards */
-#card {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 12px; }}
+#card {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 14px; }}
 QLabel#cardTitle {{ font-size: 11.5pt; font-weight: 700; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#hint {{ color: {MUTED}; font-size: 9pt; }}
@@ -54,7 +60,7 @@ QPushButton[kind="danger"] {{ background: {DANGER}; color: white; border: none; 
 QPushButton[kind="danger"]:hover {{ background: #B91C1C; }}
 QPushButton[kind="danger"]:disabled {{ background: #FCA5A5; color: white; }}
 QPushButton[kind="ghost"] {{ background: transparent; border: none; color: {ACCENT}; }}
-QPushButton[kind="ghost"]:hover {{ background: #EFF6FF; }}
+QPushButton[kind="ghost"]:hover {{ background: {ACCENT_SOFT}; }}
 QPushButton[kind="small"] {{ padding: 3px 10px; font-size: 9pt; }}
 
 /* inputs */
@@ -62,12 +68,17 @@ QLineEdit, QSpinBox, QComboBox, QPlainTextEdit {{ background: white; border: 1px
     border-radius: 8px; padding: 6px 8px; selection-background-color: {ACCENT}; }}
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid {ACCENT}; }}
 QCheckBox {{ spacing: 8px; }}
+QCheckBox::indicator, QTableWidget::indicator {{ width: 16px; height: 16px; border: 1.5px solid #94A3B8;
+    border-radius: 4px; background: white; }}
+QCheckBox::indicator:checked, QTableWidget::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT};
+    image: url(@CHECK@); }}
 
 /* tables */
 QTableWidget {{ background: white; border: 1px solid {BORDER}; border-radius: 10px;
     gridline-color: transparent; alternate-background-color: #F8FAFC;
-    selection-background-color: #DBEAFE; selection-color: {TEXT}; }}
+    selection-background-color: {ACCENT_SOFT}; selection-color: {TEXT}; }}
 QTableWidget::item {{ padding: 4px 6px; border-bottom: 1px solid #F1F5F9; }}
+QTableWidget::item:focus {{ border: none; outline: none; }}
 QHeaderView::section {{ background: #F8FAFC; border: none; border-bottom: 1px solid {BORDER};
     padding: 8px 6px; font-weight: 600; color: #334155; }}
 QTableCornerButton::section {{ background: #F8FAFC; border: none; }}
@@ -90,6 +101,11 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
 QToolTip {{ background: {SIDEBAR}; color: white; border: none; padding: 6px; border-radius: 6px; }}
 QMessageBox QLabel {{ font-size: 10pt; }}
 """
+
+
+def stylesheet():
+    """QSS with asset paths resolved for this machine."""
+    return QSS.replace("@CHECK@", str(asset("check.png")).replace("\\", "/"))
 
 
 def icon(name, color=TEXT):

@@ -21,7 +21,7 @@ from imap_service import ImapClient
 from report import write_report
 from rules import (Settings, app_dir, append_log, last_run_path, log_path,
                    new_rule)
-from theme import QSS, asset, icon, kind
+from theme import ACCENT, ACCENT_SOFT, asset, icon, kind, stylesheet
 from version import (APP_NAME_AR, APP_NAME_EN, PRIVACY_URL, PUBLISHER,
                      SUPPORT_EMAIL, VERSION)
 
@@ -68,7 +68,8 @@ def table(headers):
     t.setShowGrid(False)
     t.setEditTriggers(QAbstractItemView.NoEditTriggers)
     t.setSelectionBehavior(QAbstractItemView.SelectRows)
-    t.verticalHeader().setDefaultSectionSize(36)
+    t.verticalHeader().setDefaultSectionSize(38)
+    t.setFocusPolicy(Qt.NoFocus)
     return t
 
 
@@ -180,6 +181,7 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(24, 0, 24, 0)
         self.page_title = QLabel()
         self.page_title.setObjectName("pageTitle")
+        self.page_title.setMinimumWidth(260)
         h.addWidget(self.page_title)
         h.addStretch()
         self.account_chip = QLabel()
@@ -401,16 +403,31 @@ class MainWindow(QMainWindow):
         top.addLayout(names)
         top.addStretch()
         cl.addLayout(top)
-        for line in (
-            "🔒  كل حاجة بتحصل على جهازك. البرنامج بيكلّم جوجل (أو سيرفر إيميلك) مباشرة، "
-            "ومفيش أي سيرفر وسيط ولا بيانات بتتبعت لحد.",
-            "🗑️  البرنامج عمره ما بيمسح نهائي. الرسايل بتروح الـ Trash، وتقدر ترجّعها.",
-            "👀  قبل أي مسح بتشوف ملخص بكل رسالة، وتقدر تشيل اللي مش عايزه.",
-            "🔑  بيانات الدخول متخزنة على جهازك في %APPDATA%، والباسوردات في Windows Credential Manager.",
+        from dashboard import badge
+        for ic, title, text in (
+            ("mdi6.laptop", "كل حاجة على جهازك",
+             "البرنامج بيكلّم جوجل أو سيرفر إيميلك مباشرة، ومفيش أي سيرفر وسيط، ومفيش بيانات بتتبعت لحد."),
+            ("mdi6.delete-restore", "عمره ما بيمسح نهائي",
+             "الرسايل بتروح الـ Trash، وتقدر ترجّعها بزرار التراجع."),
+            ("mdi6.eye-check-outline", "بتراجع قبل أي مسح",
+             "بتشوف ملخص بكل رسالة، وتقدر تشيل منه اللي مش عايزه."),
+            ("mdi6.key-outline", "بيانات الدخول محمية",
+             "محفوظة على جهازك، والباسوردات متخزنة في Windows Credential Manager."),
         ):
-            lbl = QLabel(line)
-            lbl.setWordWrap(True)
-            cl.addWidget(lbl)
+            row = QHBoxLayout()
+            row.setSpacing(14)
+            row.addWidget(badge(ic, ACCENT, ACCENT_SOFT, 40), 0, Qt.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            t1 = QLabel(title)
+            t1.setStyleSheet("font-weight:700")
+            t2 = QLabel(text)
+            t2.setObjectName("muted")
+            t2.setWordWrap(True)
+            col.addWidget(t1)
+            col.addWidget(t2)
+            row.addLayout(col, 1)
+            cl.addLayout(row)
         links = QHBoxLayout()
         pol = kind(QPushButton(icon("mdi6.shield-account-outline", "#2563EB"), " سياسة الخصوصية"), "ghost")
         pol.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PRIVACY_URL)))
@@ -813,7 +830,7 @@ class MainWindow(QMainWindow):
             self.log(f"اتنقل {num(len(ok))} رسالة للـ Trash ({summary})"
                      + (f" — {num(len(gone))} كانت اتمسحت قبل كده" if gone else "")
                      + (f" — {num(len(failed))} ما اتنقلتش" if failed else ""))
-            msg = f"خلصنا ✅ اتنقل {num(len(ok))} رسالة للـ Trash"
+            msg = f"خلصنا اتنقل {num(len(ok))} رسالة للـ Trash"
             if gone:
                 msg += f" ({num(len(gone))} كانت مش موجودة أصلًا)"
             self.status_lbl.setText(msg)
@@ -866,7 +883,7 @@ class MainWindow(QMainWindow):
             self.update_scan_info()
             self.refresh_rules_table()
             self.log(f"تراجع: رجع {num(n)} رسالة")
-            self.status_lbl.setText(f"رجع {num(n)} رسالة ✅")
+            self.status_lbl.setText(f"رجع {num(n)} رسالة")
 
         self.start(job, on_done=done, busy_text="بيرجّع الرسايل...")
 
@@ -1016,7 +1033,7 @@ def self_test():
     out = app_dir() / "selftest.txt"
     try:
         app = QApplication(sys.argv)
-        app.setStyleSheet(QSS)
+        app.setStyleSheet(stylesheet())
         app.setWindowIcon(QIcon(str(asset("icon.png"))))
         win = MainWindow()
         for i in range(len(NAV)):
@@ -1048,7 +1065,7 @@ def main():
     app.setApplicationName(APP_NAME_EN)
     app.setLayoutDirection(Qt.RightToLeft)
     app.setFont(QFont("Segoe UI", 10))
-    app.setStyleSheet(QSS)
+    app.setStyleSheet(stylesheet())
     app.setWindowIcon(QIcon(str(asset("icon.png"))))
     win = MainWindow()
     win.show()

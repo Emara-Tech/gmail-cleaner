@@ -1,7 +1,7 @@
 APP_NAME_AR = "منظّف الإيميل"
 APP_NAME_EN = "Inbox Sweep"
 APP_ID = "InboxSweep"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 PUBLISHER = "Emara Tech"
 SUPPORT_EMAIL = "mohamed_2010em@yahoo.com"
 PRIVACY_URL = "https://emara-tech.github.io/privacy.html"

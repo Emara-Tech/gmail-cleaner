@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from common import num, open_file
 from imap_service import PROVIDERS
 from report import write_report
-from theme import kind
+from theme import icon, kind
 
 
 # ---------------------------------------------------------------- dialogs
@@ -218,6 +218,7 @@ class ReviewDialog(QDialog):
         bot.addWidget(excel)
         bot.addStretch()
         self.ok_btn = kind(QPushButton(), "danger")
+        self.ok_btn.setIcon(icon("mdi6.delete-outline", "white"))
         self.ok_btn.clicked.connect(self.accept)
         cancel = QPushButton("قفل" if report_only else "إلغاء")
         cancel.clicked.connect(self.reject)
@@ -251,7 +252,7 @@ class ReviewDialog(QDialog):
         verb = "هيتمسح" if not self.report_only else "هيتمسح لو نضّفت"
         self.title.setText(f"{verb}: {num(n)} رسالة" +
                            (f"  (شلت {num(total - n)})" if n != total else ""))
-        self.ok_btn.setText(f"🧹 امسح {num(n)} رسالة")
+        self.ok_btn.setText(f" امسح {num(n)} رسالة")
         self.ok_btn.setEnabled(n > 0)
 
     def on_sender_toggled(self, item):
