@@ -186,7 +186,7 @@ class GmailClient:
 
     def stats(self, report=lambda msg: None):
         prof = self.service.users().getProfile(userId="me").execute(num_retries=RETRIES)
-        report("بيجيب التصنيفات...")
+        report("st.loading_dashboard")
         lab = {k: self._label(k) for k in (
             "INBOX", "UNREAD", "STARRED", "IMPORTANT", "SENT", "SPAM", "TRASH",
             "CATEGORY_PERSONAL", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL",
@@ -194,42 +194,42 @@ class GmailClient:
         t = lambda k: lab[k].get("messagesTotal", 0)  # noqa: E731
         u = lambda k: lab[k].get("messagesUnread", 0)  # noqa: E731
         categories = [
-            ("الأساسي (Primary)", t("CATEGORY_PERSONAL"), u("CATEGORY_PERSONAL"), None),
-            ("الإعلانات (Promotions)", t("CATEGORY_PROMOTIONS"), u("CATEGORY_PROMOTIONS"),
+            ("cat.primary", t("CATEGORY_PERSONAL"), u("CATEGORY_PERSONAL"), None),
+            ("cat.promotions", t("CATEGORY_PROMOTIONS"), u("CATEGORY_PROMOTIONS"),
              "category:promotions"),
-            ("السوشيال (Social)", t("CATEGORY_SOCIAL"), u("CATEGORY_SOCIAL"), "category:social"),
-            ("التحديثات (Updates)", t("CATEGORY_UPDATES"), u("CATEGORY_UPDATES"),
+            ("cat.social", t("CATEGORY_SOCIAL"), u("CATEGORY_SOCIAL"), "category:social"),
+            ("cat.updates", t("CATEGORY_UPDATES"), u("CATEGORY_UPDATES"),
              "category:updates"),
-            ("المنتديات (Forums)", t("CATEGORY_FORUMS"), u("CATEGORY_FORUMS"), "category:forums"),
+            ("cat.forums", t("CATEGORY_FORUMS"), u("CATEGORY_FORUMS"), "category:forums"),
         ]
         status = [
-            ("الوارد (Inbox)", t("INBOX"), u("INBOX"), None),
-            ("عليها نجمة", t("STARRED"), u("STARRED"), None),
-            ("مهمة (Important)", t("IMPORTANT"), u("IMPORTANT"), None),
-            ("المرسَل (Sent)", t("SENT"), 0, None),
-            ("السبام (Spam)", t("SPAM"), u("SPAM"), None),
-            ("الـ Trash", t("TRASH"), 0, None),
+            ("status.inbox", t("INBOX"), u("INBOX"), None),
+            ("status.starred", t("STARRED"), u("STARRED"), None),
+            ("status.important", t("IMPORTANT"), u("IMPORTANT"), None),
+            ("status.sent", t("SENT"), 0, None),
+            ("status.spam", t("SPAM"), u("SPAM"), None),
+            ("status.trash", t("TRASH"), 0, None),
         ]
-        report("بيحسب عمر الرسايل...")
+        report("st.loading_dashboard")
         age = []
         prev = 0
-        for label, q in (("آخر أسبوع", "newer_than:7d"), ("آخر شهر", "newer_than:30d"),
-                         ("آخر 3 شهور", "newer_than:90d"), ("آخر سنة", "newer_than:365d")):
+        for label, q in (("age.week", "newer_than:7d"), ("age.month", "newer_than:30d"),
+                         ("age.quarter", "newer_than:90d"), ("age.year", "newer_than:365d")):
             n, more = self._count(q + " -in:sent -in:chats")
             age.append((label, n - prev, more))
             prev = n
         total_rx = max(prof.get("messagesTotal", 0) - t("SENT") - t("SPAM") - t("TRASH"), 0)
-        age.append(("أقدم من سنة", max(total_rx - prev, 0), False))
+        age.append(("age.older", max(total_rx - prev, 0), False))
         return {
             "total": prof.get("messagesTotal", 0),
             "threads": prof.get("threadsTotal", 0),
             "unread": u("INBOX"),
             "inbox": t("INBOX"),
             "clutter": t("CATEGORY_PROMOTIONS") + t("CATEGORY_SOCIAL"),
-            "clutter_label": "إعلانات + سوشيال",
-            "sections": [("التصنيف", categories), ("الحالة", status)],
+            "clutter_label": "dash.clutter",
+            "sections": [("dash.categories", categories), ("dash.status", status)],
             "age": age,
-            "age_title": "عمر الرسايل (كل اللي وصلك)",
+            "age_title": "dash.age_all",
         }
 
     def headers(self, ids, on_progress=None, is_cancelled=None):
@@ -334,17 +334,29 @@ class GmailClient:
 
 
 def friendly_error(e: Exception) -> str:
+    try:
+        from ui.i18n import language
+        en = language() == "en"
+    except Exception:
+        en = False
+
+    def t(ar, en_text):
+        return en_text if en else ar
+
     if isinstance(e, MissingCredentials):
-        return "ملف credentials.json مش موجود."
+        return t("ملف الربط بجوجل مش موجود.", "The Google connection file is missing.")
     if isinstance(e, HttpError):
         status = getattr(e.resp, "status", "?")
         if status == 403:
-            return ("جوجل رفض الطلب (403). اتأكد إن Gmail API متفعّل في مشروعك "
-                    "وإن إيميلك متضاف في Test users.")
+            return t("جوجل رفض الطلب (403). لو البرنامج لسه في وضع التجربة، لازم إيميلك يكون متضاف كمستخدم تجريبي.",
+                     "Google refused the request (403). While the app is in testing, your address must be added as a test user.")
         if status == 429:
-            return "جوجل طلب نهدّى شوية (429). استنى دقيقة وجرّب تاني."
-        return f"خطأ من جوجل ({status}): {e}"
+            return t("جوجل طلب نهدّى شوية (429). استنى دقيقة وجرّب تاني.",
+                     "Google asked us to slow down (429). Wait a minute and try again.")
+        return t(f"خطأ من جوجل ({status}).", f"Google returned an error ({status}).")
     msg = str(e) or e.__class__.__name__
     if "invalid_grant" in msg:
-        return "تسجيل الدخول انتهى. اعمل تسجيل خروج وادخل تاني."
+        return t("تسجيل الدخول انتهى. اعمل تسجيل خروج وادخل تاني.", "Your sign-in expired. Sign out and sign in again.")
+    if isinstance(e, (TimeoutError, ConnectionError, OSError)) and not isinstance(e, FileNotFoundError):
+        return t("مفيش اتصال بالسيرفر. اتأكد من النت وجرّب تاني.", "Couldn't reach the server. Check your connection and try again.")
     return msg

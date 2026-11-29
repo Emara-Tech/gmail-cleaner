@@ -334,7 +334,7 @@ class ImapClient:
 
     def stats(self, report=lambda msg: None):
         self._ensure()
-        report("بيعد الفولدرات...")
+        report("st.loading_dashboard")
         folders = []
         for name, flags in self._folders():
             typ, data = self.conn.status(self._quote_folder(name), "(MESSAGES UNSEEN)")
@@ -349,25 +349,25 @@ class ImapClient:
         inbox = next((f for f in folders if f[0].upper() == "INBOX"), ("INBOX", 0, 0, ""))
         trash = next((f for f in folders if f[0] == self.trash_folder), None)
         junk = sum(f[1] for f in folders if "\\junk" in f[3] or f[0].lower() in ("spam", "junk", "bulk", "bulk mail"))
-        report("بيحسب عمر الرسايل...")
+        report("st.loading_dashboard")
         self._select("INBOX")
         age, prev = [], 0
-        for label, days in (("آخر أسبوع", 7), ("آخر شهر", 30), ("آخر 3 شهور", 90),
-                            ("آخر سنة", 365)):
+        for label, days in (("age.week", 7), ("age.month", 30), ("age.quarter", 90),
+                            ("age.year", 365)):
             n = len(self._search([f"SINCE {_imap_date(days)}"]))
             age.append((label, n - prev, False))
             prev = n
-        age.append(("أقدم من سنة", max(inbox[1] - prev, 0), False))
+        age.append(("age.older", max(inbox[1] - prev, 0), False))
         return {
             "total": sum(f[1] for f in folders),
             "threads": None,
             "unread": inbox[2],
             "inbox": inbox[1],
             "clutter": trash[1] if trash else junk,
-            "clutter_label": "في الـ Trash" if trash else "سبام",
-            "sections": [("الفولدرات", [(f[0], f[1], f[2], None) for f in folders[:12]])],
+            "clutter_label": "dash.trash" if trash else "dash.spam",
+            "sections": [("dash.folders", [(f[0], f[1], f[2], None) for f in folders[:12]])],
             "age": age,
-            "age_title": "عمر رسايل الوارد (Inbox)",
+            "age_title": "dash.age_inbox",
         }
 
     def headers(self, uids, on_progress=None, is_cancelled=None):

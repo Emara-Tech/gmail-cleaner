@@ -5,25 +5,27 @@ import sys
 from datetime import datetime
 
 from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPixmap
-from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
-)
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout,
+                               QLabel, QMainWindow, QProgressBar, QPushButton, QVBoxLayout,
+                               QWidget)
 
-from common import Worker, num, open_file
-from dashboard import Dashboard
-from dialogs import AccountDialog, ReviewDialog, RuleDialog, SampleDialog
+from common import Worker, open_file
 from gmail_service import GmailClient, MissingCredentials, friendly_error
 from imap_service import ImapClient
 from report import write_report
-from rules import (Settings, app_dir, append_log, last_run_path, log_path,
-                   new_rule)
-from theme import ACCENT, ACCENT_SOFT, asset, icon, kind, stylesheet
-from version import (APP_NAME_AR, APP_NAME_EN, PRIVACY_URL, PUBLISHER,
-                     SUPPORT_EMAIL, VERSION)
+from rules import (Settings, app_dir, append_log, last_run_path, log_path, new_rule,
+                   rule_title)
+from ui import i18n
+from ui.components import (Avatar, ConfirmDialog, FadeStack, ToastHost, button, hbox, label,
+                           notice, play_success, vbox)
+from ui.dialogs import AccountDialog, ReviewDialog, RuleDialog
+from ui.i18n import tr
+from ui.pages import (CleanPage, DashboardPage, HistoryPage, ProtectPage, SendersPage,
+                      SettingsPage)
+from ui.style import asset, icon, theme
+from ui.tokens import SP
+from version import APP_NAME_EN, VERSION
 
 
 def make_client(account):
@@ -32,466 +34,266 @@ def make_client(account):
     return GmailClient()
 
 
-def card(title=None, hint=None):
-    """A white rounded card with an optional title; returns (frame, layout)."""
-    f = QFrame()
-    f.setObjectName("card")
-    lay = QVBoxLayout(f)
-    lay.setContentsMargins(18, 14, 18, 14)
-    lay.setSpacing(10)
-    if title:
-        t = QLabel(title)
-        t.setObjectName("cardTitle")
-        lay.addWidget(t)
-    if hint:
-        h = QLabel(hint)
-        h.setObjectName("hint")
-        h.setWordWrap(True)
-        lay.addWidget(h)
-    return f, lay
-
-
-def page():
-    w = QWidget()
-    w.setObjectName("page")
-    lay = QVBoxLayout(w)
-    lay.setContentsMargins(24, 20, 24, 20)
-    lay.setSpacing(16)
-    return w, lay
-
-
-def table(headers):
-    t = QTableWidget(0, len(headers))
-    t.setHorizontalHeaderLabels(headers)
-    t.setAlternatingRowColors(True)
-    t.verticalHeader().setVisible(False)
-    t.setShowGrid(False)
-    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-    t.setSelectionBehavior(QAbstractItemView.SelectRows)
-    t.verticalHeader().setDefaultSectionSize(38)
-    t.setFocusPolicy(Qt.NoFocus)
-    return t
-
-
-NAV = [  # (key, title, icon)
-    ("dash", "لوحة الإيميل", "mdi6.view-dashboard-outline"),
-    ("clean", "التنضيف", "mdi6.broom"),
-    ("senders", "المرسلين", "mdi6.account-multiple-outline"),
-    ("protect", "الحماية", "mdi6.shield-check-outline"),
-    ("log", "السجل", "mdi6.history"),
-    ("about", "عن البرنامج", "mdi6.information-outline"),
+NAV = [  # key, title key, subtitle key, icon
+    ("dash", "nav.dashboard", "dash.subtitle", "mdi6.view-dashboard-outline"),
+    ("clean", "nav.clean", "clean.subtitle", "mdi6.broom"),
+    ("senders", "nav.senders", "senders.subtitle", "mdi6.account-multiple-outline"),
+    ("protect", "nav.protect", "protect.subtitle", "mdi6.shield-check-outline"),
+    ("history", "nav.history", "history.subtitle", "mdi6.history"),
+    ("settings", "nav.settings", "settings.subtitle", "mdi6.cog-outline"),
 ]
 
 
-# ---------------------------------------------------------------- main window
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME_AR} — {APP_NAME_EN}")
-        self.resize(1240, 800)
-        self.setMinimumSize(1000, 660)
         self.settings = Settings()
         self.client = make_client(self.settings.account)
         self.worker = None
-        self.action_buttons = []
+        self.dash_data = None
+        self.current_page = 0
         self.reset_scan()
-
-        root = QWidget()
-        h = QHBoxLayout(root)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(0)
-        h.addWidget(self._build_sidebar())
-
-        right = QWidget()
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(0, 0, 0, 0)
-        rv.setSpacing(0)
-        rv.addWidget(self._build_header())
-        self.stack = QStackedWidget()
-        self.pages = {
-            "dash": self._build_dash_page(),
-            "clean": self._build_clean_page(),
-            "senders": self._build_senders_page(),
-            "protect": self._build_protect_page(),
-            "log": self._build_log_page(),
-            "about": self._build_about_page(),
-        }
-        for key, _, _ in NAV:
-            self.stack.addWidget(self.pages[key])
-        rv.addWidget(self.stack, 1)
-        rv.addWidget(self._build_statusbar())
-        h.addWidget(right, 1)
-        self.setCentralWidget(root)
-
-        self.nav.setCurrentRow(0)
-        self.refresh_rules_table()
-        self.set_signed_in(False)
+        self.setWindowTitle(f"{tr('app.name')} — {APP_NAME_EN}")
+        self.resize(1320, 840)
+        self.setMinimumSize(1060, 680)
+        self.toasts = ToastHost(self)
+        self.build_ui()
         if self.client.has_saved_login():
             self.do_login(interactive=False)
 
     # ================================================================ layout
-    def _build_sidebar(self):
+    def build_ui(self):
+        old = self.centralWidget()
+        root = QWidget()
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addWidget(self._sidebar())
+        right = QWidget()
+        right.setObjectName("page")
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(0)
+        rv.addWidget(self._header())
+        self.stack = FadeStack()
+        ui = self.settings.ui
+        self.dash = DashboardPage()
+        self.clean = CleanPage(ui.get("clean_view", "cards"))
+        self.senders = SendersPage()
+        self.protect = ProtectPage(self.settings.protect)
+        self.history = HistoryPage()
+        self.settings_page = SettingsPage(ui)
+        for w in (self.dash, self.clean, self.senders, self.protect, self.history, self.settings_page):
+            self.stack.addWidget(w)
+        rv.addWidget(self.stack, 1)
+        rv.addWidget(self._statusbar())
+        h.addWidget(right, 1)
+        self.setCentralWidget(root)
+        if old is not None:
+            old.deleteLater()
+        self._wire()
+        self.action_buttons = ([self.dash.refresh_btn] + self.clean.action_buttons()
+                               + self.senders.action_buttons())
+        # initial data
+        if log_path().exists():
+            self.history.set_log(log_path().read_text(encoding="utf-8"))
+        self.refresh_rules()
+        self.update_account()
+        if self.dash_data:
+            self.dash.show_stats(*self.dash_data)
+        else:
+            self.dash.show_empty()
+        self.go(self.current_page, animate=False)
+
+    def _sidebar(self):
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(230)
+        side.setFixedWidth(236)
         v = QVBoxLayout(side)
-        v.setContentsMargins(0, 18, 0, 14)
-        v.setSpacing(4)
-        top = QHBoxLayout()
-        top.setContentsMargins(18, 0, 18, 10)
+        v.setContentsMargins(SP["sm"], SP["lg"], SP["sm"], SP["md"])
+        v.setSpacing(2)
         logo = QLabel()
         pm = QPixmap(str(asset("icon.png")))
         if not pm.isNull():
-            logo.setPixmap(pm.scaled(38, 38, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        names = QVBoxLayout()
-        names.setSpacing(0)
-        b1 = QLabel(APP_NAME_AR)
+            logo.setPixmap(pm.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        b1 = QLabel(tr("app.name"))
         b1.setObjectName("brand")
-        b2 = QLabel(APP_NAME_EN)
+        b2 = QLabel(tr("app.other"))
         b2.setObjectName("brandSub")
-        names.addWidget(b1)
-        names.addWidget(b2)
-        top.addWidget(logo)
-        top.addLayout(names)
-        top.addStretch()
-        v.addLayout(top)
-
-        self.nav = QListWidget()
-        self.nav.setObjectName("nav")
-        self.nav.setIconSize(QSize(20, 20))
-        self.nav.setFocusPolicy(Qt.NoFocus)
-        for key, title, ic in NAV:
-            it = QListWidgetItem(icon(ic, "#CBD5E1"), "  " + title)
-            it.setData(Qt.UserRole, key)
-            it.setSizeHint(QSize(200, 44))
-            self.nav.addItem(it)
-        self.nav.currentRowChanged.connect(self.on_nav)
-        v.addWidget(self.nav, 1)
-        ver = QLabel(f"  الإصدار {VERSION}")
-        ver.setObjectName("ver")
-        ver.setContentsMargins(18, 0, 18, 0)
-        v.addWidget(ver)
+        v.addLayout(hbox(logo, vbox(b1, b2, spacing=0), None, spacing=SP["sm"], margins=(SP["xs"], 0, 0, SP["lg"])))
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_btns = []
+        for i, (key, t, _, ic) in enumerate(NAV):
+            b = QPushButton("  " + tr(t))
+            b.setObjectName("navBtn")
+            b.setCheckable(True)
+            b.setIcon(icon(ic, "sidebar_text"))
+            b.setIconSize(QSize(18, 18))
+            b.setCursor(Qt.PointingHandCursor)
+            b.setMinimumHeight(40)
+            b.clicked.connect(lambda _=False, i=i: self.go(i))
+            self.nav_group.addButton(b, i)
+            self.nav_btns.append(b)
+            v.addWidget(b)
+        v.addStretch()
+        foot = QLabel(tr("ver", v=VERSION))
+        foot.setObjectName("sideFoot")
+        foot.setContentsMargins(SP["sm"], 0, 0, 0)
+        v.addWidget(foot)
         return side
 
-    def _build_header(self):
+    def _header(self):
         hdr = QFrame()
         hdr.setObjectName("header")
-        hdr.setFixedHeight(64)
         h = QHBoxLayout(hdr)
-        h.setContentsMargins(24, 0, 24, 0)
+        h.setContentsMargins(SP["lg"], SP["lg"], SP["lg"], SP["sm"])
         self.page_title = QLabel()
         self.page_title.setObjectName("pageTitle")
-        self.page_title.setMinimumWidth(260)
-        h.addWidget(self.page_title)
-        h.addStretch()
-        self.account_chip = QLabel()
-        self.account_chip.setFixedHeight(30)
-        h.addWidget(self.account_chip, 0, Qt.AlignVCenter)
-        self.login_btn = QPushButton()
+        self.page_sub = QLabel()
+        self.page_sub.setObjectName("pageSub")
+        h.addLayout(vbox(self.page_title, self.page_sub, spacing=2), 1)
+        self.chip = QFrame()
+        self.chip.setObjectName("accountChip")
+        cl = QHBoxLayout(self.chip)
+        cl.setContentsMargins(6, 3, 12, 3)
+        cl.setSpacing(SP["xs"])
+        self.chip_avatar = Avatar("?", 24)
+        self.chip_text = label("")
+        cl.addWidget(self.chip_avatar)
+        cl.addWidget(self.chip_text)
+        h.addWidget(self.chip, 0, Qt.AlignVCenter)
+        self.login_btn = button("", None)
         self.login_btn.clicked.connect(self.toggle_login)
-        h.addWidget(self.login_btn)
+        h.addWidget(self.login_btn, 0, Qt.AlignVCenter)
         return hdr
 
-    def _build_statusbar(self):
+    def _statusbar(self):
         bar = QFrame()
-        bar.setObjectName("statusbar")
-        bar.setFixedHeight(46)
+        bar.setObjectName("actionBar")
+        bar.setFixedHeight(40)
         h = QHBoxLayout(bar)
-        h.setContentsMargins(24, 0, 24, 0)
-        self.status_lbl = QLabel("جاهز")
-        self.status_lbl.setObjectName("muted")
+        h.setContentsMargins(SP["lg"], 0, SP["lg"], 0)
+        self.status_lbl = label(tr("st.ready"), "caption")
         self.progress = QProgressBar()
-        self.progress.setFixedWidth(320)
+        self.progress.setFixedWidth(260)
+        self.progress.setTextVisible(False)
         self.progress.setValue(0)
-        self.progress.setFormat("")
-        self.cancel_btn = QPushButton("إيقاف")
-        self.cancel_btn.setEnabled(False)
+        self.progress.setVisible(False)
+        self.progress_txt = label("", "caption")
+        self.cancel_btn = button(tr("st.stop"), "mdi6.stop-circle-outline", "ghost")
+        self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(self.cancel_work)
         h.addWidget(self.status_lbl, 1)
+        h.addWidget(self.progress_txt)
         h.addWidget(self.progress)
         h.addWidget(self.cancel_btn)
         return bar
 
-    def on_nav(self, row):
-        if row < 0:
-            return
-        self.stack.setCurrentIndex(row)
-        self.page_title.setText(NAV[row][1])
-        for i in range(self.nav.count()):
-            it = self.nav.item(i)
-            it.setIcon(icon(NAV[i][2], "white" if i == row else "#CBD5E1"))
+    def _wire(self):
+        d, c, s, p, hi, st = self.dash, self.clean, self.senders, self.protect, self.history, self.settings_page
+        d.refresh.connect(self.refresh_dashboard)
+        d.clean.connect(lambda name, q: self.require_login() and self.run_clean([(name, q, "q:" + q)]))
+        c.scan.connect(self.scan_rules_now)
+        c.review.connect(self.clean_rules)
+        c.undo.connect(self.undo_last)
+        c.add_rule.connect(self.add_rule)
+        c.rule_action.connect(self.on_rule_action)
+        c.rule_toggled.connect(self.on_rule_toggled)
+        c.preview.connect(self.preview_rule)
+        c.view_changed.connect(self.on_view_changed)
+        s.analyse.connect(self.scan_senders)
+        s.make_rule.connect(self.senders_to_rule)
+        s.protect.connect(self.senders_to_protect)
+        s.clean.connect(lambda lst: self.require_login() and self.run_clean([(a, f"from:{a}", "q:from:" + a) for a in lst]))
+        p.save.connect(self.save_protect)
+        hi.open_folder.connect(lambda: open_file(app_dir()))
+        st.theme_changed.connect(self.set_theme)
+        st.language_changed.connect(self.set_language)
+        st.motion_changed.connect(self.set_motion)
+        st.account_action.connect(lambda a: self.toggle_login())
+        st.open_folder.connect(lambda: open_file(app_dir()))
+        st.open_url.connect(lambda u: QDesktopServices.openUrl(QUrl(u)))
 
-    def go(self, key):
-        self.nav.setCurrentRow([k for k, _, _ in NAV].index(key))
+    def go(self, i, animate=True):
+        self.current_page = i
+        self.nav_btns[i].setChecked(True)
+        for j, b in enumerate(self.nav_btns):
+            b.setIcon(icon(NAV[j][3], "#FFFFFF" if j == i else "sidebar_muted"))
+        self.page_title.setText(tr(NAV[i][1]))
+        self.page_sub.setText(tr(NAV[i][2]))
+        if animate:
+            self.stack.set_index(i)
+        else:
+            self.stack.setCurrentIndex(i)
 
-    # ---------------------------------------------------------- dashboard
-    def _build_dash_page(self):
-        w, lay = page()
-        self.dashboard = Dashboard()
-        self.dashboard.refresh_requested.connect(self.refresh_dashboard)
-        self.dashboard.clean_requested.connect(
-            lambda name, q: self.require_login() and self.run_clean([(name, q, "q:" + q)]))
-        lay.setContentsMargins(12, 8, 12, 8)
-        lay.addWidget(self.dashboard)
-        self.action_buttons.append(self.dashboard.refresh_btn)
-        return w
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.toasts._layout()
 
-    # ---------------------------------------------------------- clean
-    def _build_clean_page(self):
-        w, lay = page()
-        c, cl = card("قواعد التنضيف",
-                     "علّم على اللي عايز تنضّفه، ودوس «افحص» عشان تعرف العدد. نتيجة الفحص بتتحفظ، "
-                     "ولما تدوس «راجع ونضّف» البرنامج بيستخدمها على طول من غير ما يفحص تاني. "
-                     "المسح بينقل الرسايل للـ Trash وتقدر ترجّعها.")
-        self.rules_table = table(["القاعدة", "البحث", "العدد"])
-        hh = self.rules_table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.rules_table.itemChanged.connect(self.on_rule_toggled)
-        self.rules_table.cellDoubleClicked.connect(lambda r, c_: self.edit_rule())
-        cl.addWidget(self.rules_table, 1)
+    # ================================================================ appearance
+    def _save_ui(self, **kw):
+        self.settings.ui.update(kw)
+        self.settings.save()
 
-        tools = QHBoxLayout()
-        for text, ic, fn in (("إضافة قاعدة", "mdi6.plus", self.add_rule),
-                             ("تعديل", "mdi6.pencil-outline", self.edit_rule),
-                             ("حذف القاعدة", "mdi6.delete-outline", self.delete_rule),
-                             ("معاينة", "mdi6.eye-outline", self.preview_rule)):
-            b = kind(QPushButton(icon(ic, "#2563EB"), " " + text), "ghost")
-            b.clicked.connect(fn)
-            tools.addWidget(b)
-            if fn == self.preview_rule:
-                self.preview_btn = b
-        tools.addStretch()
-        self.scan_info = QLabel("لسه مافحصتش")
-        self.scan_info.setObjectName("hint")
-        tools.addWidget(self.scan_info)
-        cl.addLayout(tools)
-        lay.addWidget(c, 1)
+    def set_theme(self, mode):
+        self._save_ui(theme=mode)
+        theme.set_mode(mode)
+        self.build_ui()
 
-        actions = QHBoxLayout()
-        self.undo_btn = QPushButton(icon("mdi6.undo", "#0F172A"), " تراجع عن آخر تنضيف")
-        self.undo_btn.clicked.connect(self.undo_last)
-        actions.addWidget(self.undo_btn)
-        actions.addStretch()
-        self.count_btn = QPushButton(icon("mdi6.magnify", "#0F172A"), " افحص (إعادة فحص)")
-        self.count_btn.clicked.connect(self.scan_rules_now)
-        self.report_btn = QPushButton(icon("mdi6.file-document-outline", "#0F172A"),
-                                      " ملخص بس (من غير مسح)")
-        self.report_btn.clicked.connect(lambda: self.clean_rules(report_only=True))
-        self.clean_btn = kind(QPushButton(icon("mdi6.broom", "white"), " راجع ونضّف"), "primary")
-        self.clean_btn.clicked.connect(lambda: self.clean_rules())
-        for b in (self.count_btn, self.report_btn, self.clean_btn):
-            actions.addWidget(b)
-        lay.addLayout(actions)
-        self.action_buttons += [self.count_btn, self.report_btn, self.clean_btn,
-                                self.undo_btn, self.preview_btn]
-        return w
+    def set_language(self, lang):
+        self._save_ui(lang=lang)
+        theme.set_language(lang)
+        self.setWindowTitle(f"{tr('app.name')} — {APP_NAME_EN}")
+        self.build_ui()
 
-    # ---------------------------------------------------------- senders
-    def _build_senders_page(self):
-        w, lay = page()
-        c, cl = card("أكتر المرسلين",
-                     "بيفحص آخر رسايلك ويرتّب المرسلين حسب عدد الرسايل. علّم على اللي عايزه "
-                     "وتقدر تنضّف رسايلهم، أو تعملهم قاعدة، أو تحميهم.")
-        top = QHBoxLayout()
-        top.addWidget(QLabel("افحص آخر"))
-        self.scan_spin = QSpinBox()
-        self.scan_spin.setRange(100, 5000)
-        self.scan_spin.setSingleStep(100)
-        self.scan_spin.setValue(1000)
-        top.addWidget(self.scan_spin)
-        top.addWidget(QLabel("رسالة"))
-        self.scan_btn = kind(QPushButton(icon("mdi6.magnify", "white"), " افحص"), "primary")
-        self.scan_btn.clicked.connect(self.scan_senders)
-        top.addWidget(self.scan_btn)
-        top.addStretch()
-        cl.addLayout(top)
-        self.senders_table = table(["الاسم", "الإيميل", "عدد الرسايل"])
-        hh = self.senders_table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.Stretch)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        cl.addWidget(self.senders_table, 1)
-        lay.addWidget(c, 1)
+    def set_motion(self, on):
+        self._save_ui(reduce_motion=bool(on))
+        theme.set_reduce_motion(on)
 
-        bot = QHBoxLayout()
-        as_rule = QPushButton(icon("mdi6.playlist-plus", "#0F172A"), " اعملهم قاعدة")
-        protect = QPushButton(icon("mdi6.shield-plus-outline", "#0F172A"), " احميهم")
-        clean_now = kind(QPushButton(icon("mdi6.broom", "white"), " راجع ونضّف رسايلهم"), "primary")
-        as_rule.clicked.connect(self.senders_to_rule)
-        protect.clicked.connect(self.senders_to_protect)
-        clean_now.clicked.connect(self.clean_senders_now)
-        bot.addWidget(as_rule)
-        bot.addWidget(protect)
-        bot.addStretch()
-        bot.addWidget(clean_now)
-        lay.addLayout(bot)
-        self.action_buttons += [self.scan_btn, clean_now]
-        return w
-
-    # ---------------------------------------------------------- protect
-    def _build_protect_page(self):
-        w, lay = page()
-        p = self.settings.protect
-        c, cl = card("قواعد عامة")
-        self.p_starred = QCheckBox("ما تمسحش الرسايل اللي عليها نجمة")
-        self.p_starred.setChecked(p.get("starred", True))
-        self.p_important = QCheckBox("ما تمسحش الرسايل اللي جيميل معلّمها مهمة (Important)")
-        self.p_important.setChecked(p.get("important", False))
-        cl.addWidget(self.p_starred)
-        cl.addWidget(self.p_important)
-        age = QHBoxLayout()
-        age.addWidget(QLabel("امسح بس الرسايل الأقدم من"))
-        self.p_days = QSpinBox()
-        self.p_days.setRange(0, 3650)
-        self.p_days.setValue(int(p.get("older_than_days", 0)))
-        age.addWidget(self.p_days)
-        age.addWidget(QLabel("يوم  (صفر = أي تاريخ)"))
-        age.addStretch()
-        cl.addLayout(age)
-        lay.addWidget(c)
-
-        lists = QHBoxLayout()
-        c1, l1 = card("مرسلين محميين", "إيميل أو دومين، كل واحد في سطر (مثال: mybank.com)")
-        self.p_senders = QPlainTextEdit("\n".join(p.get("senders", [])))
-        self.p_senders.setLayoutDirection(Qt.LeftToRight)
-        l1.addWidget(self.p_senders)
-        c2, l2 = card("كلمات بتحمي الرسالة", "لو الكلمة موجودة في الموضوع، الرسالة مش هتتمسح")
-        self.p_keywords = QPlainTextEdit("\n".join(p.get("keywords", [])))
-        l2.addWidget(self.p_keywords)
-        lists.addWidget(c1)
-        lists.addWidget(c2)
-        lay.addLayout(lists, 1)
-        save = kind(QPushButton(icon("mdi6.content-save-outline", "white"), " حفظ الحماية"), "primary")
-        save.clicked.connect(self.save_protect)
-        row = QHBoxLayout()
-        row.addStretch()
-        row.addWidget(save)
-        lay.addLayout(row)
-        return w
-
-    # ---------------------------------------------------------- log
-    def _build_log_page(self):
-        w, lay = page()
-        c, cl = card("سجل العمليات", "كل عملية فحص ومسح وتراجع بتتسجل هنا على جهازك بس.")
-        self.log_view = QPlainTextEdit()
-        self.log_view.setReadOnly(True)
-        if log_path().exists():
-            self.log_view.setPlainText(log_path().read_text(encoding="utf-8"))
-        cl.addWidget(self.log_view, 1)
-        lay.addWidget(c, 1)
-        return w
-
-    # ---------------------------------------------------------- about
-    def _build_about_page(self):
-        w, lay = page()
-        c, cl = card()
-        top = QHBoxLayout()
-        logo = QLabel()
-        pm = QPixmap(str(asset("icon.png")))
-        if not pm.isNull():
-            logo.setPixmap(pm.scaled(84, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        top.addWidget(logo)
-        names = QVBoxLayout()
-        t = QLabel(f"{APP_NAME_AR}  ·  {APP_NAME_EN}")
-        t.setStyleSheet("font-size:18pt; font-weight:700")
-        v = QLabel(f"الإصدار {VERSION}  —  {PUBLISHER}")
-        v.setObjectName("muted")
-        names.addWidget(t)
-        names.addWidget(v)
-        top.addLayout(names)
-        top.addStretch()
-        cl.addLayout(top)
-        from dashboard import badge
-        for ic, title, text in (
-            ("mdi6.laptop", "كل حاجة على جهازك",
-             "البرنامج بيكلّم جوجل أو سيرفر إيميلك مباشرة، ومفيش أي سيرفر وسيط، ومفيش بيانات بتتبعت لحد."),
-            ("mdi6.delete-restore", "عمره ما بيمسح نهائي",
-             "الرسايل بتروح الـ Trash، وتقدر ترجّعها بزرار التراجع."),
-            ("mdi6.eye-check-outline", "بتراجع قبل أي مسح",
-             "بتشوف ملخص بكل رسالة، وتقدر تشيل منه اللي مش عايزه."),
-            ("mdi6.key-outline", "بيانات الدخول محمية",
-             "محفوظة على جهازك، والباسوردات متخزنة في Windows Credential Manager."),
-        ):
-            row = QHBoxLayout()
-            row.setSpacing(14)
-            row.addWidget(badge(ic, ACCENT, ACCENT_SOFT, 40), 0, Qt.AlignTop)
-            col = QVBoxLayout()
-            col.setSpacing(0)
-            t1 = QLabel(title)
-            t1.setStyleSheet("font-weight:700")
-            t2 = QLabel(text)
-            t2.setObjectName("muted")
-            t2.setWordWrap(True)
-            col.addWidget(t1)
-            col.addWidget(t2)
-            row.addLayout(col, 1)
-            cl.addLayout(row)
-        links = QHBoxLayout()
-        pol = kind(QPushButton(icon("mdi6.shield-account-outline", "#2563EB"), " سياسة الخصوصية"), "ghost")
-        pol.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PRIVACY_URL)))
-        mail = kind(QPushButton(icon("mdi6.email-outline", "#2563EB"), f" {SUPPORT_EMAIL}"), "ghost")
-        mail.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"mailto:{SUPPORT_EMAIL}")))
-        folder = kind(QPushButton(icon("mdi6.folder-outline", "#2563EB"), " فولدر بيانات البرنامج"), "ghost")
-        folder.clicked.connect(lambda: open_file(app_dir()))
-        for b in (pol, mail, folder):
-            links.addWidget(b)
-        links.addStretch()
-        cl.addLayout(links)
-        lay.addWidget(c)
-        lay.addStretch()
-        return w
+    def on_view_changed(self, view):
+        self._save_ui(clean_view=view)
 
     # ================================================================ helpers
+    def toast(self, text, kind="success"):
+        self.toasts.show(text, kind)
+
     def log(self, line):
         append_log(line)
-        self.log_view.appendPlainText(line)
-
-    def protect_from_ui(self):
-        return {
-            "starred": self.p_starred.isChecked(),
-            "important": self.p_important.isChecked(),
-            "older_than_days": self.p_days.value(),
-            "senders": [s.strip() for s in self.p_senders.toPlainText().splitlines() if s.strip()],
-            "keywords": [s.strip() for s in self.p_keywords.toPlainText().splitlines() if s.strip()],
-        }
-
-    def save_protect(self):
-        self.settings.protect = self.protect_from_ui()
-        self.settings.save()
-        self.reset_scan()
-        self.refresh_rules_table()
-        self.status_lbl.setText("اتحفظت الحماية. نتايج الفحص القديمة اتلغت، افحص تاني.")
+        self.history.add(line)
 
     def require_login(self):
         if not self.client.service:
-            QMessageBox.information(self, "تسجيل الدخول", "سجّل دخول الأول من الزرار اللي فوق.")
+            self.toast(tr("toast.login_first"), "info")
             return False
         return True
 
-    def set_signed_in(self, ok):
-        if ok:
-            kind_name = "Gmail" if self.client.kind == "gmail" else \
-                self.settings.account.get("provider", "IMAP")
-            self.account_chip.setText(f"●  {self.client.email}  ·  {kind_name}")
-            self.account_chip.setObjectName("chip")
-            self.login_btn.setText(" تسجيل خروج")
-            self.login_btn.setIcon(icon("mdi6.logout", "#0F172A"))
-            kind(self.login_btn, "")
+    def update_account(self):
+        signed = bool(self.client.service)
+        if signed:
+            kind_name = "Gmail" if self.client.kind == "gmail" else self.settings.account.get("provider", "IMAP")
+            if kind_name == "إيميل شركة / سيرفر تاني":
+                kind_name = "IMAP"
+            self.chip_avatar.set_text(self.client.email or "?")
+            self.chip_text.setText(f"{self.client.email}  ·  {kind_name}")
+            self.chip.setVisible(True)
+            self.login_btn.setText(tr("acct.sign_out"))
+            self.login_btn.setIcon(icon("mdi6.logout", "text"))
+            self.login_btn.setProperty("variant", "ghost")
+            self.settings_page.set_account(True, f"{self.client.email} · {kind_name}")
         else:
-            self.account_chip.setText("مش مسجّل دخول")
-            self.account_chip.setObjectName("chipOff")
-            self.login_btn.setText(" تسجيل الدخول")
-            self.login_btn.setIcon(icon("mdi6.login", "white"))
-            kind(self.login_btn, "primary")
-        self.account_chip.style().unpolish(self.account_chip)
-        self.account_chip.style().polish(self.account_chip)
-        self.refresh_rules_table()
+            self.chip.setVisible(False)
+            self.login_btn.setText(tr("acct.sign_in"))
+            self.login_btn.setIcon(icon("mdi6.login", "primary_text"))
+            self.login_btn.setProperty("variant", "primary")
+            self.settings_page.set_account(False, tr("acct.signed_out"))
+        self.login_btn.style().unpolish(self.login_btn)
+        self.login_btn.style().polish(self.login_btn)
+        self.refresh_rules()
 
-    # ---------------------------------------------------------- scan cache
+    # ================================================================ scan cache
     def reset_scan(self):
-        """Results of the last scan; reused until the user asks to scan again."""
+        """Results of the last scan; reused until the user scans again or the rules/protection change."""
         self.scan = {"key": None, "ids": {}, "headers": {}, "time": None}
 
     def scan_key(self, protect):
@@ -503,11 +305,6 @@ class MainWindow(QMainWindow):
             self.reset_scan()
             self.scan["key"] = k
 
-    def update_scan_info(self):
-        t = self.scan["time"]
-        self.scan_info.setText(f"آخر فحص: {t:%H:%M} — بيتستخدم في المسح لحد ما تفحص تاني"
-                               if t else "لسه مافحصتش")
-
     def drop_from_scan(self, ids):
         gone = set(ids)
         for k in list(self.scan["ids"]):
@@ -515,40 +312,66 @@ class MainWindow(QMainWindow):
         for i in gone:
             self.scan["headers"].pop(i, None)
 
-    # ---------------------------------------------------------- worker plumbing
-    def start(self, fn, *args, on_done=None, busy_text="شغّال..."):
+    def active_rules(self):
+        return [r for r in self.settings.rules if r.get("enabled") and self.client.supports(r["query"])]
+
+    def refresh_rules(self):
+        rows = []
+        for r in self.settings.rules:
+            ids = self.scan["ids"].get(r["id"])
+            rows.append({"id": r["id"], "title": rule_title(r, tr), "query": r["query"],
+                         "enabled": bool(r.get("enabled")), "supported": self.client.supports(r["query"]),
+                         "count": None if ids is None else len(ids)})
+        self.clean.set_rules(rows)
+        active = self.active_rules()
+        scanned = [r for r in active if r["id"] in self.scan["ids"]]
+        unique = None
+        if scanned:
+            unique = len({i for r in scanned for i in self.scan["ids"][r["id"]]})   # no double counting
+        stale = len(scanned) < len(active)
+        self.clean.set_summary(len(active), len(self.settings.rules), unique, self.scan["time"], stale)
+        self.clean.set_enabled_actions(last_run_path().exists(), bool(active))
+
+    # ================================================================ worker plumbing
+    def start(self, fn, *args, on_done=None, busy_text=""):
         if self.worker and self.worker.isRunning():
-            self.worker.wait(5000)  # a worker that just emitted its result
+            self.worker.wait(5000)   # a worker that just emitted its result
         self.worker = Worker(fn, *args)
         self.worker.progress.connect(self.on_progress)
         self.worker.done.connect(lambda res: self.finish(res, on_done))
         self.worker.failed.connect(self.on_failed)
         for b in self.action_buttons + [self.login_btn]:
             b.setEnabled(False)
-        self.cancel_btn.setEnabled(True)
-        self.status_lbl.setText(busy_text)
+        self.cancel_btn.setVisible(True)
+        self.progress.setVisible(True)
         self.progress.setRange(0, 0)
+        self.status_lbl.setText(busy_text)
         self.worker.start()
+
+    def busy(self):
+        return bool(self.worker and self.worker.isRunning())
 
     def on_progress(self, cur, total, msg):
         if total > 0:
             self.progress.setRange(0, total)
             self.progress.setValue(cur)
-            self.progress.setFormat(f"{num(cur)} / {num(total)}")
+            self.progress_txt.setText(f"{cur:,} / {total:,}")
         else:
             self.progress.setRange(0, 0)
+            self.progress_txt.setText("")
         if msg:
-            self.status_lbl.setText(msg)
+            self.status_lbl.setText(i18n.tr_label(msg))
 
     def idle(self):
         for b in self.action_buttons + [self.login_btn]:
             b.setEnabled(True)
-        self.cancel_btn.setEnabled(False)
-        self.progress.setRange(0, 1)
-        self.progress.setValue(0)
-        self.progress.setFormat("")
+        self.cancel_btn.setVisible(False)
+        self.progress.setVisible(False)
+        self.progress_txt.setText("")
+        self.refresh_rules()
 
     def finish(self, res, on_done):
+        self.status_lbl.setText(tr("st.ready"))
         self.idle()
         if on_done:
             on_done(res)
@@ -558,32 +381,38 @@ class MainWindow(QMainWindow):
         if isinstance(e, MissingCredentials):
             self.ask_for_credentials()
             return
-        self.status_lbl.setText("حصل خطأ")
         msg = friendly_error(e)
+        self.status_lbl.setText(tr("st.error"))
         self.log(f"خطأ: {msg}")
-        QMessageBox.warning(self, "خطأ", msg)
+        if self.dash.stack.currentIndex() == 1:
+            if self.dash_data:
+                self.dash.show_stats(*self.dash_data)
+            else:
+                self.dash.show_empty()
+        self.toast(msg, "error")
 
     def cancel_work(self):
         if self.worker:
             self.worker.cancel()
-            self.status_lbl.setText("بيوقف بعد الدفعة الحالية...")
+            self.status_lbl.setText(tr("st.stopping"))
 
-    # ---------------------------------------------------------- login
+    # ================================================================ login
     def toggle_login(self):
+        if self.busy():
+            return
         if self.client.service:
             self.client.sign_out()
             self.reset_scan()
-            self.update_scan_info()
-            self.set_signed_in(False)
+            self.dash_data = None
+            self.dash.show_empty()
+            self.update_account()
             self.log("تسجيل خروج")
+            self.toast(tr("toast.signed_out"), "info")
             return
         d = AccountDialog(self, self.settings.account)
         if not d.exec():
             return
         acc, password, remember = d.result_account()
-        if acc["type"] == "imap" and not (acc["email"] and acc["host"] and password):
-            QMessageBox.warning(self, "ناقص", "اكتب الإيميل والـ App Password وسيرفر IMAP.")
-            return
         self.settings.account = acc
         self.settings.save()
         self.client = make_client(acc)
@@ -593,26 +422,26 @@ class MainWindow(QMainWindow):
     def do_login(self, interactive, password=None, remember=True):
         def job(w):
             if self.client.kind == "imap":
-                return self.client.sign_in(interactive=interactive, password=password,
-                                           remember=remember)
+                return self.client.sign_in(interactive=interactive, password=password, remember=remember)
             return self.client.sign_in(interactive=interactive)
 
         def done(email):
-            self.set_signed_in(True)
-            self.status_lbl.setText("تم تسجيل الدخول")
+            self.status_lbl.setText(tr("st.signed_in"))
+            self.update_account()
             self.log(f"دخول: {email}")
+            if interactive:
+                self.toast(tr("toast.signed_in", email=email))
             self.load_cached_dashboard()
 
         self.start(job, on_done=done,
-                   busy_text="افتح المتصفح ووافق على الدخول..."
-                   if interactive and self.client.kind == "gmail" else "بيدخل...")
+                   busy_text=tr("st.signing_in_browser") if interactive and self.client.kind == "gmail"
+                   else tr("st.signing_in"))
 
     def ask_for_credentials(self):
-        QMessageBox.information(
-            self, "ملف الربط بجوجل",
-            "النسخة دي محتاجة ملف ربط من Google Cloud (credentials.json أو client_secret_....json).\n"
-            "اختاره من الشاشة الجاية. الخطوات في ملف اقرأني.")
-        path, _ = QFileDialog.getOpenFileName(self, "اختار ملف الربط", "", "JSON (*.json)")
+        if not ConfirmDialog.ask(self, tr("cred.title"), tr("cred.body"), tr("acct.continue"),
+                                 icon_name="mdi6.file-key-outline"):
+            return
+        path, _ = QFileDialog.getOpenFileName(self, tr("cred.title"), "", "JSON (*.json)")
         if not path:
             return
         try:
@@ -620,12 +449,12 @@ class MainWindow(QMainWindow):
             if "installed" not in data:
                 raise ValueError
         except Exception:
-            QMessageBox.warning(self, "خطأ", "الملف ده مش ملف Desktop app من Google Cloud.")
+            self.toast(tr("cred.bad"), "error")
             return
         shutil.copy(path, app_dir() / "credentials.json")
         self.do_login(interactive=True)
 
-    # ---------------------------------------------------------- dashboard
+    # ================================================================ dashboard
     def dash_cache_path(self):
         return app_dir() / "dashboard.json"
 
@@ -633,86 +462,117 @@ class MainWindow(QMainWindow):
         try:
             d = json.loads(self.dash_cache_path().read_text(encoding="utf-8"))
             if d.get("email") == self.client.email:
-                self.dashboard.show_stats(d["stats"], [tuple(x) for x in d["senders"]],
-                                          d["email"], datetime.fromisoformat(d["time"]))
+                self.dash_data = (d["stats"], [tuple(x) for x in d["senders"]], datetime.fromisoformat(d["time"]))
+                self.dash.show_stats(*self.dash_data)
+                return
         except Exception:
             pass
+        self.dash.show_empty()
 
     def refresh_dashboard(self):
-        if not self.require_login():
+        if not self.require_login() or self.busy():
             return
 
         def job(w):
             st = self.client.stats(report=lambda m: w.report(0, 0, m))
             senders = self.client.top_senders(
                 500, is_cancelled=w.cancelled,
-                on_progress=lambda c, t: w.report(c, t, "بيحلل المرسلين..."))
+                on_progress=lambda c, t: w.report(c, t, tr("st.senders_scan")))
             return st, senders
 
         def done(res):
             st, senders = res
             now = datetime.now()
-            self.dashboard.show_stats(st, senders, self.client.email, now)
+            self.dash_data = (st, senders, now)
+            self.dash.show_stats(*self.dash_data)
             try:
                 self.dash_cache_path().write_text(json.dumps(
-                    {"email": self.client.email, "time": now.isoformat(),
-                     "stats": st, "senders": senders}, ensure_ascii=False), encoding="utf-8")
+                    {"email": self.client.email, "time": now.isoformat(), "stats": st, "senders": senders},
+                    ensure_ascii=False), encoding="utf-8")
             except Exception:
                 pass
-            self.status_lbl.setText("اللوحة اتحدّثت")
+            self.status_lbl.setText(tr("st.dashboard_updated"))
 
-        self.start(job, on_done=done, busy_text="بيجهّز اللوحة...")
+        self.dash.show_loading()
+        self.start(job, on_done=done, busy_text=tr("st.loading_dashboard"))
 
-    # ---------------------------------------------------------- rules table
-    def refresh_rules_table(self):
-        t = self.rules_table
-        t.blockSignals(True)
-        t.setRowCount(len(self.settings.rules))
-        for r, rule in enumerate(self.settings.rules):
-            ok = self.client.supports(rule["query"])
-            name = QTableWidgetItem(rule["name"])
-            name.setFlags(name.flags() | Qt.ItemIsUserCheckable)
-            name.setCheckState(Qt.Checked if rule.get("enabled") else Qt.Unchecked)
-            t.setItem(r, 0, name)
-            q = QTableWidgetItem(rule["query"])
-            q.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-            t.setItem(r, 1, q)
-            ids = self.scan["ids"].get(rule["id"])
-            cnt = QTableWidgetItem("جيميل بس" if not ok else ("—" if ids is None else num(len(ids))))
-            cnt.setTextAlignment(Qt.AlignCenter)
-            t.setItem(r, 2, cnt)
-            if not ok:
-                for col in range(3):
-                    t.item(r, col).setForeground(QColor("#94A3B8"))
-                    t.item(r, col).setToolTip("القاعدة دي بتشتغل على جيميل بس، وهتتخطّى هنا.")
-        t.blockSignals(False)
+    # ================================================================ rules
+    def on_rule_toggled(self, rid, on):
+        for r in self.settings.rules:
+            if r["id"] == rid:
+                r["enabled"] = bool(on)
+        self.settings.save()
+        self.refresh_rules()
 
-    def on_rule_toggled(self, item):
-        if item.column() == 0:
-            self.settings.rules[item.row()]["enabled"] = item.checkState() == Qt.Checked
+    def on_rule_action(self, rid, action):
+        if action == "preview":
+            self.preview_rule(rid)
+        elif action == "edit":
+            self.edit_rule(rid)
+        elif action == "delete":
+            self.delete_rule(rid)
+
+    def add_rule(self):
+        d = RuleDialog(self)
+        if d.exec():
+            self.settings.rules.append(new_rule(d.name.text().strip(), d.query.text().strip()))
             self.settings.save()
+            self.refresh_rules()
+            self.toast(tr("toast.rule_added"))
 
-    def selected_rule(self):
-        r = self.rules_table.currentRow()
-        if r < 0:
-            QMessageBox.information(self, "تنبيه", "اختار قاعدة من الجدول الأول.")
-            return None
-        return r
+    def edit_rule(self, rid):
+        rule = next((r for r in self.settings.rules if r["id"] == rid), None)
+        if not rule:
+            return
+        d = RuleDialog(self, rule_title(rule, tr), rule["query"])
+        if d.exec():
+            if d.name.text().strip() != rule_title(rule, tr):
+                rule["name"] = d.name.text().strip()
+            if d.query.text().strip() != rule["query"]:
+                rule["query"] = d.query.text().strip()
+                self.scan["ids"].pop(rid, None)          # stale: the rule changed
+            self.settings.save()
+            self.refresh_rules()
+            self.toast(tr("toast.saved"))
 
-    def enabled_rules(self):
-        return [r for r in self.settings.rules
-                if r.get("enabled") and self.client.supports(r["query"])]
+    def delete_rule(self, rid):
+        rule = next((r for r in self.settings.rules if r["id"] == rid), None)
+        if not rule:
+            return
+        name = rule_title(rule, tr)
+        if ConfirmDialog.ask(self, tr("clean.delete_title"), tr("clean.delete_body", name=name), tr("delete"),
+                             danger=True, icon_name="mdi6.delete-outline"):
+            self.scan["ids"].pop(rid, None)
+            self.settings.rules.remove(rule)
+            self.settings.save()
+            self.refresh_rules()
+            self.toast(tr("toast.rule_deleted"), "info")
 
-    # ---------------------------------------------------------- scan / preview / clean
+    def preview_rule(self, rid):
+        rule = next((r for r in self.settings.rules if r["id"] == rid), None)
+        if not rule:
+            return
+        title = rule_title(rule, tr)
+        if not self.client.supports(rule["query"]):
+            self.clean.set_preview(tr("clean.unsupported_tip"), [])
+            return
+        if not self.client.service or self.busy():
+            return
+        protect = self.settings.protect
+        self.clean.set_preview_loading(rule["query"])
+        self.start(lambda w: self.client.sample(rule["query"], protect, 20),
+                   on_done=lambda rows: self.clean.set_preview(rule["query"], rows), busy_text=tr("st.sample"))
+
+    # ================================================================ scan / clean
     def scan_rules_now(self):
         """Explicit (re)scan — the only place a fresh check happens for rules."""
-        if not self.require_login():
+        if not self.require_login() or self.busy():
             return
-        rules = self.enabled_rules()
+        rules = self.active_rules()
         if not rules:
-            QMessageBox.information(self, "تنبيه", "علّم على قاعدة واحدة على الأقل.")
+            self.toast(tr("toast.select_rule"), "info")
             return
-        protect = self.protect_from_ui()
+        protect = self.settings.protect
         self.reset_scan()
         self.ensure_scan_key(protect)
 
@@ -721,41 +581,37 @@ class MainWindow(QMainWindow):
             for rule in rules:
                 if w.cancelled():
                     break
+                name = rule_title(rule, tr)
                 res[rule["id"]] = self.client.find(
                     rule["query"], protect, is_cancelled=w.cancelled,
-                    on_progress=lambda n, name=rule["name"]: w.report(0, 0, f"بيفحص: {name} ({num(n)})"))
+                    on_progress=lambda n, name=name: w.report(0, 0, tr("st.scanning", name=name, n=n)))
             return res
 
         def done(res):
             self.scan["ids"].update(res)
             self.scan["time"] = datetime.now()
-            self.update_scan_info()
-            self.refresh_rules_table()
             total = len({i for ids in res.values() for i in ids})
-            self.status_lbl.setText(f"الفحص خلص: {num(total)} رسالة")
-            self.log(f"فحص: {num(total)} رسالة")
+            self.refresh_rules()
+            self.status_lbl.setText(tr("st.scan_done", n=total))
+            self.log(f"فحص: {total:,} رسالة")
 
-        self.start(job, on_done=done, busy_text="بيفحص...")
+        self.start(job, on_done=done, busy_text=tr("clean.scan"))
 
-    def preview_rule(self):
-        if not self.require_login():
+    def clean_rules(self, report_only=False):
+        if not self.require_login() or self.busy():
             return
-        r = self.selected_rule()
-        if r is None:
+        rules = self.active_rules()
+        if not rules:
+            self.toast(tr("toast.select_rule"), "info")
             return
-        rule = self.settings.rules[r]
-        if not self.client.supports(rule["query"]):
-            QMessageBox.information(self, "تنبيه", "القاعدة دي بتشتغل على جيميل بس.")
-            return
-        protect = self.protect_from_ui()
-        self.start(lambda w: self.client.sample(rule["query"], protect, 25),
-                   on_done=lambda rows: SampleDialog(self, rule["name"], rows).exec(),
-                   busy_text="بيجيب عينة...")
+        self.run_clean([(rule_title(r, tr), r["query"], r["id"]) for r in rules], report_only=report_only)
 
     def run_clean(self, named_queries, report_only=False):
-        """named_queries: list of (name, rule_query, cache_key). Uses the saved scan when it
-        exists; scans only what was never scanned. Trash happens only after review."""
-        protect = self.protect_from_ui()
+        """named_queries: (name, rule_query, cache_key). Uses the saved scan when it exists; scans only what
+        was never scanned. Emails matched by several rules are counted once. Trash only after review."""
+        if self.busy():
+            return
+        protect = self.settings.protect
         self.ensure_scan_key(protect)
 
         def collect(w):
@@ -767,7 +623,7 @@ class MainWindow(QMainWindow):
                 if ids is None:
                     ids = self.client.find(
                         q, protect, is_cancelled=w.cancelled,
-                        on_progress=lambda n, name=name: w.report(0, 0, f"بيفحص: {name} ({num(n)})"))
+                        on_progress=lambda n, name=name: w.report(0, 0, tr("st.scanning", name=name, n=n)))
                     if w.cancelled():
                         return None
                     self.scan["ids"][key] = ids
@@ -778,45 +634,48 @@ class MainWindow(QMainWindow):
                         rule_of[i] = name
             need = [i for i in all_ids if i not in self.scan["headers"]]
             if need:
-                hdrs = self.client.headers(
-                    need, is_cancelled=w.cancelled,
-                    on_progress=lambda c, t: w.report(c, t, "بيجهّز الملخص..."))
+                hdrs = self.client.headers(need, is_cancelled=w.cancelled,
+                                           on_progress=lambda c, t: w.report(c, t, tr("st.preparing")))
                 if w.cancelled():
                     return None
                 self.scan["headers"].update(hdrs)
             return [(i, rule_of[i], self.scan["headers"].get(i, {})) for i in all_ids]
 
+        def export(items, prot):
+            per = {}
+            for rule, _ in items:
+                per[rule] = per.get(rule, 0) + 1
+            open_file(write_report(self.client.email, items, per, prot))
+
         def confirm(items):
             if self.scan["time"] is None:
                 self.scan["time"] = datetime.now()
-            self.update_scan_info()
-            self.refresh_rules_table()
+            self.refresh_rules()
             if items is None:
-                self.status_lbl.setText("اتلغى")
+                self.status_lbl.setText(tr("st.cancelled"))
                 return
             if not items:
-                QMessageBox.information(self, "نضيف", "مفيش رسايل تتمسح. 👌")
-                self.status_lbl.setText("مفيش حاجة تتمسح")
+                self.status_lbl.setText(tr("toast.nothing"))
+                self.toast(tr("toast.nothing"), "info")
                 return
-            d = ReviewDialog(self, items, protect, report_only=report_only)
+            d = ReviewDialog(self, items, protect, report_only=report_only, export=export)
             if not d.exec() or report_only:
-                self.status_lbl.setText("ماتمسحش حاجة")
+                self.status_lbl.setText(tr("st.nothing_moved"))
                 return
             ids = d.selected_ids()
             if not ids:
-                self.status_lbl.setText("مفيش رسايل متعلَّمة — ماتمسحش حاجة")
+                self.status_lbl.setText(tr("st.nothing_moved"))
                 return
             chosen = set(ids)
             per = {}
             for i, rule, _ in items:
                 if i in chosen:
                     per[rule] = per.get(rule, 0) + 1
-            self.start(trash_job, ids, per, on_done=trashed, busy_text="بينقل للـ Trash...")
+            self.start(trash_job, ids, per, on_done=trashed, busy_text=tr("st.trashing"))
 
         def trash_job(w, ids, per):
-            result, undo = self.client.trash(
-                ids, is_cancelled=w.cancelled,
-                on_progress=lambda c, t: w.report(c, t, "بينقل للـ Trash..."))
+            result, undo = self.client.trash(ids, is_cancelled=w.cancelled,
+                                             on_progress=lambda c, t: w.report(c, t, tr("st.trashing")))
             if result["ok"]:
                 last_run_path().write_text(json.dumps(undo), encoding="utf-8")
             return result, per
@@ -825,168 +684,98 @@ class MainWindow(QMainWindow):
             result, per = res
             ok, gone, failed = result["ok"], result["gone"], result["failed"]
             self.drop_from_scan(ok + gone)
-            self.refresh_rules_table()
-            summary = "، ".join(f"{n}: {num(c)}" for n, c in per.items() if c)
-            self.log(f"اتنقل {num(len(ok))} رسالة للـ Trash ({summary})"
-                     + (f" — {num(len(gone))} كانت اتمسحت قبل كده" if gone else "")
-                     + (f" — {num(len(failed))} ما اتنقلتش" if failed else ""))
-            msg = f"خلصنا اتنقل {num(len(ok))} رسالة للـ Trash"
+            self.refresh_rules()
+            summary = "، ".join(f"{n}: {c:,}" for n, c in per.items() if c)
+            self.log(f"اتنقل {len(ok):,} رسالة للـ Trash ({summary})"
+                     + (f" — {len(gone):,} كانت اتمسحت قبل كده" if gone else "")
+                     + (f" — {len(failed):,} ما اتنقلتش" if failed else ""))
+            msg = tr("toast.cleaned", n=len(ok))
             if gone:
-                msg += f" ({num(len(gone))} كانت مش موجودة أصلًا)"
+                msg += " · " + tr("toast.cleaned_gone", n=len(gone))
             self.status_lbl.setText(msg)
+            self.toast(msg, "success")
+            if ok:
+                play_success(self)
             if failed:
-                QMessageBox.information(
-                    self, "خلصنا",
-                    f"اتنقل {num(len(ok))} رسالة.\n{num(len(failed))} رسالة جوجل ما ردش عليها "
-                    "بعد كذا محاولة — اتسابوا زي ما هم، وتقدر تعيد المسح عليهم بعدين.")
+                self.toast(tr("toast.failed_some", n=len(failed)), "warning")
 
-        self.start(collect, on_done=confirm, busy_text="بيجهّز الملخص...")
-
-    def clean_rules(self, report_only=False):
-        if not self.require_login():
-            return
-        rules = self.enabled_rules()
-        if not rules:
-            QMessageBox.information(self, "تنبيه", "علّم على قاعدة واحدة على الأقل.")
-            return
-        self.run_clean([(r["name"], r["query"], r["id"]) for r in rules], report_only=report_only)
+        self.start(collect, on_done=confirm, busy_text=tr("st.preparing"))
 
     def undo_last(self):
-        if not self.require_login():
+        if not self.require_login() or self.busy():
             return
         p = last_run_path()
         if not p.exists():
-            QMessageBox.information(self, "تراجع", "مفيش تنضيف سابق أرجّعه.")
+            notice(self, tr("undo.title"), tr("undo.none"))
             return
         undo = json.loads(p.read_text(encoding="utf-8"))
         if isinstance(undo, list):  # file from the first version (Gmail ids)
             undo = {"kind": "gmail", "ids": undo, "count": len(undo)}
-        if undo.get("kind") != self.client.kind or (
-                undo.get("email") and undo["email"] != self.client.email):
-            QMessageBox.information(
-                self, "تراجع",
-                f"آخر تنضيف كان على إيميل تاني ({undo.get('email', 'Gmail')}). ادخل بيه الأول.")
+        if undo.get("kind") != self.client.kind or (undo.get("email") and undo["email"] != self.client.email):
+            notice(self, tr("undo.title"), tr("undo.other", e=undo.get("email", "Gmail")))
             return
         total = undo.get("count", 0)
-        if QMessageBox.question(self, "تراجع",
-                                f"أرجّع {num(total)} رسالة من الـ Trash؟") != QMessageBox.Yes:
+        if not ConfirmDialog.ask(self, tr("undo.title"), tr("undo.confirm", n=total), tr("undo.do"),
+                                 icon_name="mdi6.undo-variant"):
             return
 
         def job(w):
-            return self.client.untrash(
-                undo, is_cancelled=w.cancelled,
-                on_progress=lambda c, t: w.report(c, t, "بيرجّع الرسايل..."))
+            return self.client.untrash(undo, is_cancelled=w.cancelled,
+                                       on_progress=lambda c, t: w.report(c, t, tr("st.restoring")))
 
         def done(n):
             p.unlink(missing_ok=True)
             self.reset_scan()
-            self.update_scan_info()
-            self.refresh_rules_table()
-            self.log(f"تراجع: رجع {num(n)} رسالة")
-            self.status_lbl.setText(f"رجع {num(n)} رسالة")
+            self.refresh_rules()
+            self.log(f"تراجع: رجع {n:,} رسالة")
+            self.status_lbl.setText(tr("toast.restored", n=n))
+            self.toast(tr("toast.restored", n=n))
 
-        self.start(job, on_done=done, busy_text="بيرجّع الرسايل...")
+        self.start(job, on_done=done, busy_text=tr("st.restoring"))
 
-    # ---------------------------------------------------------- rule editing
-    def add_rule(self):
-        d = RuleDialog(self)
-        if d.exec() and d.name.text().strip() and d.query.text().strip():
-            self.settings.rules.append(new_rule(d.name.text().strip(), d.query.text().strip()))
-            self.settings.save()
-            self.refresh_rules_table()
-
-    def edit_rule(self):
-        r = self.selected_rule()
-        if r is None:
+    # ================================================================ senders
+    def scan_senders(self, n):
+        if not self.require_login() or self.busy():
             return
-        rule = self.settings.rules[r]
-        d = RuleDialog(self, rule["name"], rule["query"])
-        if d.exec() and d.name.text().strip() and d.query.text().strip():
-            rule["name"], rule["query"] = d.name.text().strip(), d.query.text().strip()
-            self.scan["ids"].pop(rule["id"], None)
-            self.settings.save()
-            self.refresh_rules_table()
+        self.start(lambda w: self.client.top_senders(
+            n, is_cancelled=w.cancelled, on_progress=lambda c, t: w.report(c, t, tr("st.senders_scan"))),
+            on_done=lambda rows: self.senders.set_rows(rows), busy_text=tr("st.senders_scan"))
 
-    def delete_rule(self):
-        r = self.selected_rule()
-        if r is None:
+    def senders_to_rule(self, lst):
+        if not lst:
+            self.toast(tr("toast.select_senders"), "info")
             return
-        name = self.settings.rules[r]["name"]
-        if QMessageBox.question(self, "حذف", f"أحذف قاعدة «{name}»؟") == QMessageBox.Yes:
-            self.scan["ids"].pop(self.settings.rules[r]["id"], None)
-            del self.settings.rules[r]
-            self.settings.save()
-            self.refresh_rules_table()
-
-    # ---------------------------------------------------------- senders
-    def scan_senders(self):
-        if not self.require_login():
-            return
-        n = self.scan_spin.value()
-
-        def job(w):
-            return self.client.top_senders(
-                n, is_cancelled=w.cancelled,
-                on_progress=lambda c, t: w.report(c, t, "بيفحص المرسلين..."))
-
-        def done(rows):
-            t = self.senders_table
-            t.setRowCount(len(rows))
-            for r, (name, addr, count) in enumerate(rows):
-                it = QTableWidgetItem(name or addr)
-                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                it.setCheckState(Qt.Unchecked)
-                t.setItem(r, 0, it)
-                a = QTableWidgetItem(addr)
-                a.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-                t.setItem(r, 1, a)
-                c = QTableWidgetItem()
-                c.setData(Qt.DisplayRole, count)
-                c.setTextAlignment(Qt.AlignCenter)
-                t.setItem(r, 2, c)
-            self.status_lbl.setText(f"لقيت {len(rows)} مرسل")
-
-        self.start(job, on_done=done, busy_text="بيفحص المرسلين...")
-
-    def checked_senders(self):
-        t = self.senders_table
-        out = [t.item(r, 1).text() for r in range(t.rowCount())
-               if t.item(r, 0).checkState() == Qt.Checked]
-        if not out:
-            QMessageBox.information(self, "تنبيه", "علّم على مرسل واحد على الأقل.")
-        return out
-
-    def senders_to_rule(self):
-        s = self.checked_senders()
-        if not s:
-            return
-        q = "from:(" + " OR ".join(s) + ")"
-        name = s[0] if len(s) == 1 else f"{len(s)} مرسلين ({s[0]}...)"
+        q = "from:(" + " OR ".join(lst) + ")"
+        name = lst[0] if len(lst) == 1 else tr("senders.rule_name", n=len(lst))
         self.settings.rules.append(new_rule(name, q))
         self.settings.save()
-        self.refresh_rules_table()
-        self.go("clean")
-        self.status_lbl.setText("اتضافت القاعدة")
+        self.refresh_rules()
+        self.go(1)
+        self.toast(tr("toast.rule_added"))
 
-    def senders_to_protect(self):
-        s = self.checked_senders()
-        if not s:
+    def senders_to_protect(self, lst):
+        if not lst:
+            self.toast(tr("toast.select_senders"), "info")
             return
-        cur = [x.strip() for x in self.p_senders.toPlainText().splitlines() if x.strip()]
-        for a in s:
-            if a not in cur:
-                cur.append(a)
-        self.p_senders.setPlainText("\n".join(cur))
-        self.save_protect()
-        self.status_lbl.setText(f"اتضاف {len(s)} للحماية")
+        p = dict(self.settings.protect)
+        p["senders"] = list(dict.fromkeys(list(p.get("senders", [])) + lst))
+        self.save_protect(p, quiet=True)
+        self.protect.senders.set_values(p["senders"])
+        self.protect.mark_saved()
+        self.toast(tr("toast.protected_added", n=len(lst)))
 
-    def clean_senders_now(self):
-        if not self.require_login():
-            return
-        s = self.checked_senders()
-        if not s:
-            return
-        self.run_clean([(a, f"from:{a}", "q:from:" + a) for a in s])
+    # ================================================================ protection
+    def save_protect(self, value, quiet=False):
+        changed = value != self.settings.protect
+        self.settings.protect = value
+        self.settings.save()
+        self.protect.mark_saved()
+        if changed:
+            self.reset_scan()       # stale: results depended on the old protection
+            self.refresh_rules()
+        if not quiet:
+            self.toast(tr("toast.scan_reset") if changed and self.client.service else tr("toast.saved"),
+                       "info" if changed else "success")
 
 
 # ---------------------------------------------------------------- auto mode
@@ -997,8 +786,7 @@ def run_auto():
     try:
         client.sign_in(interactive=False)
         all_ids, seen, per, rule_of = [], set(), {}, {}
-        for rule in [r for r in settings.rules
-                     if r.get("enabled") and client.supports(r["query"])]:
+        for rule in [r for r in settings.rules if r.get("enabled") and client.supports(r["query"])]:
             ids = client.find(rule["query"], settings.protect)
             new = [i for i in ids if i not in seen]
             seen.update(new)
@@ -1006,12 +794,10 @@ def run_auto():
             per[rule["name"]] = len(new)
             for i in new:
                 rule_of[i] = rule["name"]
-        report = ""
-        moved = 0
+        report, moved = "", 0
         if all_ids:
             hdrs = client.headers(all_ids)
-            report = write_report(client.email,
-                                  [(rule_of[i], hdrs.get(i, {})) for i in all_ids],
+            report = write_report(client.email, [(rule_of[i], hdrs.get(i, {})) for i in all_ids],
                                   per, settings.protect)
             result, undo = client.trash(all_ids)
             moved = len(result["ok"])
@@ -1025,22 +811,41 @@ def run_auto():
         return 1
 
 
+def make_app(argv):
+    app = QApplication(argv)
+    app.setApplicationName(APP_NAME_EN)
+    app.setWindowIcon(QIcon(str(asset("icon.png"))))
+    ui = Settings().ui
+    theme.install(app, ui.get("theme", "system"), ui.get("lang", "ar"), bool(ui.get("reduce_motion")))
+    return app
+
+
 def self_test():
-    """InboxSweep.exe --selftest : build the whole UI offscreen and exit (used by CI)."""
+    """InboxSweep.exe --selftest : build every screen in both themes and languages, offscreen (CI)."""
     import os
     import traceback
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     out = app_dir() / "selftest.txt"
     try:
-        app = QApplication(sys.argv)
-        app.setStyleSheet(stylesheet())
-        app.setWindowIcon(QIcon(str(asset("icon.png"))))
+        app = make_app(sys.argv)
         win = MainWindow()
-        for i in range(len(NAV)):
-            win.nav.setCurrentRow(i)
-            app.processEvents()
+        for mode in ("light", "dark"):
+            for lang in ("ar", "en"):
+                theme.set_mode(mode)
+                theme.set_language(lang)
+                win.build_ui()
+                for i in range(len(NAV)):
+                    win.go(i, animate=False)
+                    app.processEvents()
+        AccountDialog(win)
+        RuleDialog(win, "x", "from:a")
+        ReviewDialog(win, [("1", "r", {"From": "A <a@b.c>", "Subject": "s",
+                                       "Date": "Mon, 1 Jan 2024 10:00:00 +0000"})], {})
         assert not icon("mdi6.broom").isNull(), "icons missing"
-        assert asset("icon.png").exists(), "assets missing"
+        assert asset("icon.png").exists() and asset("fonts").exists(), "assets missing"
+        from PySide6.QtGui import QFontDatabase
+        fams = QFontDatabase.families()
+        assert "Inter" in fams and "IBM Plex Sans Arabic" in fams, "fonts missing"
         import gmail_service
         bundled = any(p.exists() for p in gmail_service.credentials_candidates()[:1])
         out.write_text(f"OK bundled_google_client={bundled}", encoding="utf-8")
@@ -1061,12 +866,7 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("EmaraTech.InboxSweep")
         except Exception:
             pass
-    app = QApplication(sys.argv)
-    app.setApplicationName(APP_NAME_EN)
-    app.setLayoutDirection(Qt.RightToLeft)
-    app.setFont(QFont("Segoe UI", 10))
-    app.setStyleSheet(stylesheet())
-    app.setWindowIcon(QIcon(str(asset("icon.png"))))
+    app = make_app(sys.argv)
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

@@ -73,6 +73,16 @@ def build_query(rule_query: str, protect: dict) -> str:
     return " ".join(parts)
 
 
+DEFAULT_NAMES = {r["id"]: r["name"] for r in DEFAULT_RULES}
+
+
+def rule_title(rule, tr=None):
+    """Built-in rules show their translated name until the user renames them."""
+    if tr and DEFAULT_NAMES.get(rule.get("id")) == rule.get("name"):
+        return tr("rule." + rule["id"])
+    return rule.get("name", "")
+
+
 def new_rule(name: str, query: str) -> dict:
     return {"id": uuid.uuid4().hex[:8], "name": name, "query": query, "enabled": True}
 
@@ -84,6 +94,7 @@ class Settings:
         self.protect = json.loads(json.dumps(DEFAULT_PROTECT))
         # {"type": "gmail"} or {"type": "imap", "provider", "email", "host", "port"}
         self.account = {"type": "gmail"}
+        self.ui = {"theme": "system", "lang": "ar", "reduce_motion": False, "clean_view": "cards"}
         self.load()
 
     def load(self):
@@ -95,13 +106,14 @@ class Settings:
             p = data.get("protect") or {}
             self.protect.update(p)
             self.account = data.get("account") or self.account
+            self.ui.update(data.get("ui") or {})
         except Exception:
             pass  # corrupt settings -> keep defaults
 
     def save(self):
         self.path.write_text(
             json.dumps({"rules": self.rules, "protect": self.protect,
-                        "account": self.account},
+                        "account": self.account, "ui": self.ui},
                        ensure_ascii=False, indent=2),
             encoding="utf-8")
 
